@@ -1,0 +1,18 @@
+nationality,language,b16001_tier,c16001_tier,arrivals
+Ukraine,Ukrainian,shared,residual,7555
+Afghanistan,Dari,shared,residual,1913
+Iraq,Arabic,own,own,1700
+Somalia,Somali,shared,residual,1379
+Dem. Rep. Congo,French,own,shared,1290
+Burma,Burmese,residual,residual,1190
+Syria,Arabic,own,own,1164
+Moldova,Romanian,residual,residual,995
+Eritrea,Tigrinya,residual,residual,889
+Iran,Persian,own,residual,715
+Russia,Russian,own,shared,703
+South Africa,Afrikaans,residual,residual,480
+Venezuela,Spanish,own,own,431
+Sudan,Arabic,own,own,323
+Ethiopia,Amharic,shared,residual,306
+Bhutan,Nepali,shared,residual,267
+Republic of South Sudan,Dinka,residual,residual,97

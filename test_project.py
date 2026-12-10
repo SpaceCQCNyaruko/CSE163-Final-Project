@@ -1,12 +1,13 @@
 """
 Charlie Cheng, Zhongtian Liu
 CSE 163
-Tests for the EDA code. Unit tests run each parsing and analysis helper on
-small hand-made inputs with known answers. The remaining tests check the
-parsed data against numbers the publisher prints (national and state
-totals, the separate region report) and against values read by eye from
-the page images, so a wrong column model or a bad OCR reading cannot pass
-silently. Run parse.py and analysis.py first.
+Tests for the project code. Unit tests run each parsing, baseline and
+analysis helper on small hand-made inputs with known answers. The remaining
+tests check the parsed data against numbers the publisher prints (national
+and state totals, the separate region report) and against values read by
+eye from the page images, so a wrong column model or a bad OCR reading
+cannot pass silently, and check two results the report relies on (RQ2's
+positive control and the naive-parse baseline). Run src/main.py first.
 """
 
 import os
@@ -19,6 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "src"))
 
 import analysis  # noqa: E402
+import naive  # noqa: E402
 import ocr  # noqa: E402
 import parse  # noqa: E402
 
@@ -313,6 +315,207 @@ def test_visibility() -> None:
     assert_equals(0.25, table["residual"])
 
 
+def month_rows(fiscal_year: int, nationality: str, months: int,
+               count: int) -> pd.DataFrame:
+    """
+    Returns a monthly table (as state_monthly_detail gives it) in which
+    one nationality has count arrivals in each of the first months months
+    of a fiscal year.
+    """
+    return pd.DataFrame({"fiscal_year": fiscal_year,
+                         "month": range(1, months + 1),
+                         "nationality": nationality, "count": count})
+
+
+def test_pair_permutation() -> None:
+    """Tests the function pair_permutation."""
+    detail = pd.concat([month_rows(2021, "Iraq", 3, 10),
+                        month_rows(2022, "Peru", 3, 10)])
+    result = analysis.pair_permutation(detail, 2021, 2022)
+    assert_equals(2.0, result["statistic"])
+    assert_equals(6, result["months"])
+    # Two identical years: every shuffle ties the observed 0, so p = 1.
+    same = pd.concat([month_rows(2021, "Iraq", 3, 10),
+                      month_rows(2022, "Iraq", 3, 10)])
+    assert_equals(1.0, analysis.pair_permutation(same, 2021,
+                                                 2022)["p_value"])
+    # A nationality with 1 arrival in each year makes the mixes overlap
+    # unless the threshold leaves it out.
+    small = pd.concat([detail, month_rows(2021, "Chad", 1, 1),
+                       month_rows(2022, "Chad", 1, 1)])
+    assert analysis.pair_permutation(small, 2021, 2022)["statistic"] < 2.0
+    assert_equals(2.0, analysis.pair_permutation(
+        small, 2021, 2022, threshold=5)["statistic"])
+    assert_equals(1.0, analysis.pair_permutation(
+        detail, 2021, 2022, metric="JS")["statistic"])
+
+
+def test_year_pair_tests() -> None:
+    """Tests the function year_pair_tests."""
+    detail = pd.concat([month_rows(2021, "Iraq", 3, 10),
+                        month_rows(2022, "Peru", 3, 10),
+                        month_rows(2023, "Peru", 3, 10)])
+    tests = analysis.year_pair_tests(detail)
+    assert_equals(8, len(tests))
+    assert_equals(4, tests["setting"].nunique())
+    assert_equals(["L1 / all", "L1 / >= 5", "JS / all", "JS / >= 5"],
+                  list(tests["setting"].unique()))
+
+
+def test_turning_point() -> None:
+    """Tests the function turning_point."""
+    settings = ["L1 / all", "L1 / >= 5", "JS / all", "JS / >= 5"]
+    tests = pd.DataFrame({
+        "setting": settings * 3,
+        "from": [2021] * 4 + [2022] * 4 + [2025] * 4,
+        "to": [2022] * 4 + [2023] * 4 + [2026] * 4,
+        "statistic": [0.5, 0.5, 0.3, 0.3, 0.6, 0.6, 0.2, 0.4] + [2.0] * 4,
+        "p_value": [0.2, 0.2, 0.2, 0.2, 0.01, 0.01, 0.01, 0.3] + [0.001] * 4})
+    table = analysis.turning_point(tests).set_index("from")
+    # FY2025-26 is described only, so it is left out despite being largest.
+    assert_equals(2, len(table))
+    assert_equals(3, int(table.loc[2022, "largest_in"]))
+    assert_equals(3, int(table.loc[2022, "significant_in"]))
+    assert_equals(True, bool(table.loc[2022, "named"]))
+    assert_equals(1, int(table.loc[2021, "largest_in"]))
+    assert_equals(False, bool(table.loc[2021, "named"]))
+
+
+def step_series(levels: list, length: int) -> pd.DataFrame:
+    """
+    Returns a monthly series (date and arrivals, from October 2014) that
+    holds each value of levels for length months in turn.
+    """
+    values = np.repeat(np.array(levels, dtype=float), length)
+    dates = pd.date_range("2014-10-01", periods=len(values), freq="MS")
+    return pd.DataFrame({"date": dates, "arrivals": values})
+
+
+def test_break_segments() -> None:
+    """Tests the function break_segments."""
+    series = step_series([0, 10, 0, 10], 10)
+    assert_equals([(0, 20), (10, 30), (20, 40)],
+                  analysis.break_segments(series))
+    # With one break, its stretch is the whole series.
+    assert_equals([(0, 40)], analysis.break_segments(series, breaks=1))
+
+
+def test_segment_tests() -> None:
+    """Tests the function segment_tests."""
+    series = step_series([0, 10, 0, 10], 10)
+    table = analysis.segment_tests(series, blocks=(1, 5))
+    assert_equals(6, len(table))
+    assert_equals(["2015-08", "2016-06", "2017-04"],
+                  list(table["found"].unique()))
+    assert_equals(list(table["found"]), list(table["break"]))
+    assert_equals([20] * 6, list(table["months"]))
+    assert_equals([20, 4] * 3, list(table["pieces"]))
+    # A clean step is never matched by a shuffle of single months.
+    one_month = table[table["block"] == 1]
+    assert_equals([1 / 1001] * 3, list(one_month["p_value"]))
+
+
+def test_pooled_visibility() -> None:
+    """Tests the function pooled_visibility."""
+    yearly = pd.DataFrame({"pessimistic_visible": [0.5, 0.0],
+                           "optimistic_visible": [1.0, 0.5],
+                           "arrivals": [10, 30]})
+    pooled = analysis.pooled_visibility(yearly)
+    assert_equals(5 / 40, pooled["pessimistic_visible"])
+    assert_equals(25 / 40, pooled["optimistic_visible"])
+    assert_equals(40, pooled["arrivals"])
+
+
+def test_main_language_tiers() -> None:
+    """Tests the function main_language_tiers."""
+    crosswalk = pd.DataFrame({
+        "nationality": ["Eritrea", "Eritrea", "Iraq"],
+        "language": ["Tigrinya", "Arabic", "Arabic"],
+        "role": ["main", "other", "main"],
+        "b16001_category": ["Amharic, Somali, or other Afro-Asiatic "
+                            "languages", "Arabic", "Arabic"],
+        "c16001_category": ["Other and unspecified languages", "Arabic",
+                            "Arabic"]})
+    annual = pd.DataFrame({"fiscal_year": [2020, 2021, 2021],
+                           "nationality": ["Eritrea", "Eritrea", "Peru"],
+                           "count": [2, 3, 9]})
+    table = analysis.main_language_tiers(annual, crosswalk)
+    assert_equals(["Eritrea", "Iraq"], list(table["nationality"]))
+    assert_equals(["Tigrinya", "Arabic"], list(table["language"]))
+    assert_equals(["residual", "own"], list(table["b16001_tier"]))
+    assert_equals([5, 0], list(table["arrivals"]))
+
+
+def test_positive_control() -> None:
+    """Tests that RQ2's detector finds the January 2025 suspension
+    unprompted: tested on its own stretch with 6-month blocks, the
+    national break in February 2025 is significant."""
+    tests = pd.read_csv(os.path.join(OUTPUTS, "rq2_segment_tests.csv"))
+    keep = (tests["series"] == "national") & (tests["block"] == 6) & \
+        (tests["found"] == "2025-02")
+    row = tests[keep].iloc[0]
+    assert_equals("2025-02", row["break"])
+    assert row["p_value"] < analysis.ALPHA
+
+
+def test_outer_name() -> None:
+    """Tests the function outer_name."""
+    assert_equals("Alabama", naive.outer_name(
+        "Alabama Afghanistan\nBurma\nColombia", "refugee"))
+    assert_equals("West Virginia", naive.outer_name(
+        "West Virginia Afghanistan", "refugee"))
+    assert_equals("Alaska", naive.outer_name("Alaska Total\nRepublic of",
+                                             "refugee"))
+    assert_equals("Afghanistan", naive.outer_name(
+        "Afghanistan West Virginia\nWisconsin", "siv"))
+    assert_equals("Iraq", naive.outer_name("Iraq Arkansas", "siv"))
+    assert_equals(None, naive.outer_name("", "refugee"))
+    assert_equals("Grand Totals", naive.outer_name("Grand Totals", "siv"))
+
+
+def test_compare() -> None:
+    """Tests the function compare."""
+    verified = pd.DataFrame({
+        "state": ["Washington", "Washington", "Oregon"],
+        "printed_nationality": ["Iraq", "Syria", "Iraq"],
+        "count": [10, 5, 5]})
+    # One right row, one row under the wrong nationality, one row with no
+    # label, and a subtotal row that is left out.
+    rows = pd.DataFrame({
+        "outer": ["Washington", "Washington", "Oregon", "Oregon"],
+        "label": ["Iraq", "Peru", None, "Total"],
+        "total": [10, 5, 5, 5]})
+    result = naive.compare(rows, verified, "refugee")
+    assert_equals(20, result["naive_total"])
+    assert_equals(20, result["printed_total"])
+    assert_equals(0.5, result["correct_share"])
+    assert_equals(1, result["unlabeled_rows"])
+    assert_equals(3, result["rows"])
+    assert_equals(15, result["wa_naive"])
+    assert_equals(15, result["wa_verified"])
+    # In the SIV report the outer label is the nationality.
+    siv_rows = pd.DataFrame({"outer": ["Iraq"], "label": ["Washington"],
+                             "total": [10]})
+    assert_equals(0.5, naive.compare(siv_rows, verified,
+                                     "siv")["correct_share"])
+
+
+def test_naive_parse() -> None:
+    """Tests the naive-parse baseline on the real reports: it reads
+    nothing from the scrambled-font FY2024 report, double counts
+    Washington in FY2023 (hidden copies of rows), and matches the FY2025
+    printed total while misplacing rows."""
+    table = pd.read_csv(os.path.join(OUTPUTS, "naive_parse.csv"))
+    refugee = table[table["source"] == "refugee"].set_index("fiscal_year")
+    assert_equals(0, int(refugee.loc[2024, "naive_total"]))
+    assert_equals(2 * int(refugee.loc[2023, "wa_verified"]),
+                  int(refugee.loc[2023, "wa_naive"]))
+    assert_equals(int(refugee.loc[2025, "printed_total"]),
+                  int(refugee.loc[2025, "naive_total"]))
+    assert refugee.loc[2025, "correct_share"] < 1.0
+    assert_equals(17, len(table))
+
+
 def test_load_report() -> None:
     """Tests the function load_report on every report, against the
     reconciliation table written by parse.py."""
@@ -405,6 +608,17 @@ def main():
     test_tier()
     test_two_ledgers()
     test_visibility()
+    test_pair_permutation()
+    test_year_pair_tests()
+    test_turning_point()
+    test_break_segments()
+    test_segment_tests()
+    test_pooled_visibility()
+    test_main_language_tiers()
+    test_positive_control()
+    test_outer_name()
+    test_compare()
+    test_naive_parse()
     test_load_report()
     test_region_gaps()
     test_repairs_logged()

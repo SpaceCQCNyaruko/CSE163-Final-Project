@@ -1,11 +1,12 @@
 """
 Charlie Cheng, Zhongtian Liu
 CSE 163
-Runs the whole EDA: recovers the image-only tables (OCR), downloads the
-Census tables, parses every report, computes the tables in the report, and
-draws the figures. The OCR step (about ten minutes) and the Census download
-(needs a key and a network connection) run only when their saved outputs
-are missing, so the rest of the pipeline can be re-run quickly from them.
+Runs the whole project: recovers the image-only tables (OCR), downloads
+the Census tables, parses every report, measures the naive-parse baseline,
+computes the tables in the report, and draws the figures. The OCR step
+(about ten minutes) and the Census download (needs a key and a network
+connection) run only when their saved outputs are missing, so the rest of
+the pipeline can be re-run quickly from them.
 """
 
 import os
@@ -13,6 +14,7 @@ import os
 import acs
 import analysis
 import figures
+import naive
 import ocr
 import parse
 
@@ -35,9 +37,10 @@ def main():
     if missing(acs.OUT_DIR, ACS_OUTPUTS):
         acs.main()
     parse.main()
+    naive.main()
     analysis.main()
     figures.main()
-    print("EDA complete: see data/processed/, outputs/ and figures/")
+    print("Done: see data/processed/, outputs/ and figures/")
 
 
 if __name__ == "__main__":

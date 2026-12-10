@@ -1,8 +1,8 @@
 """
 Charlie Cheng, Zhongtian Liu
 CSE 163
-Draws the EDA figures from the tables in outputs/ and saves them as PNG
-files in figures/. Captions are written in the report; each figure's title
+Draws the report's figures from the tables in outputs/ and saves them as
+PNG files in figures/. Captions are written in the report; each figure's title
 names what is plotted.
 """
 
@@ -305,6 +305,50 @@ def reconciliation() -> None:
     save(figure, "f7_reconciliation")
 
 
+def naive_parse() -> None:
+    """
+    What an off-the-shelf parse of each PDF report gets right, against the
+    verified parse (100% by construction): the total it reads as a share
+    of the printed total (refugee reports; every SIV total matches), and
+    the share of all arrivals it puts in a row with the right state,
+    nationality and count.
+    """
+    table = read("naive_parse")
+    refugee = table[table["source"] == "refugee"]
+    siv = table[table["source"] == "siv"]
+    figure, (top, bottom) = plt.subplots(
+        2, 1, figsize=(WIDTH, 4.4), gridspec_kw={"height_ratios": [1, 1.2]})
+    read_share = refugee["naive_total"] / refugee["printed_total"]
+    top.bar(refugee["fiscal_year"], read_share, width=0.6, color=SERIES[1])
+    for year, share in zip(refugee["fiscal_year"], read_share):
+        top.text(year, share + 0.04, "{:.0%}".format(share), ha="center",
+                 fontsize=7, color=INK)
+    top.set_title("Total read from each refugee report, as a share of the "
+                  "printed total")
+    top.set_ylim(0, 1.8)
+    for axes in (top, bottom):
+        axes.axhline(1.0, color=INK, linestyle="--", linewidth=0.9)
+        axes.yaxis.set_major_formatter(
+            matplotlib.ticker.PercentFormatter(1.0))
+    top.text(2024, 1.06, "printed total = verified parse", ha="center",
+             fontsize=7, color=INK)
+    top.set_xticks(refugee["fiscal_year"])
+    top.set_xlim(2020.4, 2026.6)
+    width = 0.38
+    bottom.bar(refugee["fiscal_year"] - width / 2, refugee["correct_share"],
+               width=width, color=SERIES[0], label="refugee report")
+    bottom.bar(siv["fiscal_year"] + width / 2, siv["correct_share"],
+               width=width, color=SERIES[2], label="SIV report")
+    bottom.set_title("Share of all arrivals placed in the right row "
+                     "(state, nationality and count)")
+    bottom.set_ylim(0, 1.15)
+    bottom.set_xticks(range(analysis.FIRST_YEAR, analysis.LAST_YEAR + 1))
+    bottom.set_xlabel("Fiscal year of the report")
+    bottom.text(2014.6, 1.03, "verified parse", fontsize=7, color=INK)
+    bottom.legend(loc="upper right", ncol=2, fontsize=7)
+    save(figure, "f8_naive_parse")
+
+
 def main():
     setup()
     monthly_series()
@@ -314,6 +358,7 @@ def main():
     language_tiers()
     counties()
     reconciliation()
+    naive_parse()
 
 
 if __name__ == "__main__":

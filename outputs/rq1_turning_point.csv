@@ -1,0 +1,4 @@
+from,to,largest_in,significant_in,named
+2021,2022,0,2,False
+2022,2023,4,4,True
+2023,2024,0,4,False

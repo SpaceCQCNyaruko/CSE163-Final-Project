@@ -1,11 +1,11 @@
 """
 Charlie Cheng, Zhongtian Liu
 CSE 163
-Computes every table in the EDA report from the parsed reports (parse.py)
-and the Census tables (acs.py), and writes them to outputs/. The tables
-cover the dataset overviews (size, missing data, summaries), the four
-research questions, and the checks on the assumptions of the planned
-statistical tests.
+Computes every table in the report from the parsed reports (parse.py) and
+the Census tables (acs.py), and writes them to outputs/. The tables cover
+the dataset overviews (size, missing data, summaries), the four research
+questions, the statistical tests behind RQ1 and RQ2 (with their
+sensitivity settings), and the checks on those tests' assumptions.
 """
 
 import math
@@ -32,9 +32,18 @@ LEDGER_NATIONALITIES = ["Afghanistan", "Iraq"]
 MIN_MONTH_ARRIVALS = 20
 MIN_USABLE_MONTHS = 6
 TOP_SIZE = 5
-# RQ2: permutation settings.
+# RQ1: the four settings are each distance crossed with each threshold.
+THRESHOLDS = (0, 5)
+ALPHA = 0.05
+# A year pair is named the turning point only if it wins in this many of
+# the four settings. Years after the January 2025 suspension are
+# described but never named (FY2025 also has too few usable months).
+MIN_SETTINGS = 3
+DESCRIBED_ONLY = [2025, 2026]
+# RQ2: permutation settings (6-month blocks is the main setting; the
+# others are the sensitivity check).
 PERMUTATIONS = 1000
-BLOCK_MONTHS = 6
+BLOCK_SIZES = (1, 3, 6, 12)
 SEED = 163
 BREAKS = 3
 POLICY_EVENTS = [
@@ -184,6 +193,15 @@ def js_distance(one: pd.Series, other: pd.Series) -> float:
 METRICS = {"L1": l1_distance, "JS": js_distance}
 
 
+def setting_label(metric: str, threshold: int) -> str:
+    """
+    Returns the name of an RQ1 setting, such as 'L1 / all' or 'JS / >= 5'.
+    """
+    if threshold == 0:
+        return metric + " / all"
+    return metric + " / >= " + str(threshold)
+
+
 def year_changes(annual: pd.DataFrame, metric: str = "L1",
                  threshold: int = 0) -> pd.DataFrame:
     """
@@ -211,11 +229,10 @@ def change_settings(annual: pd.DataFrame) -> pd.DataFrame:
     """
     rows = []
     for metric in METRICS:
-        for threshold in (0, 5):
+        for threshold in THRESHOLDS:
             changes = year_changes(annual, metric, threshold)
             best = changes.loc[changes["change"].idxmax()]
-            label = "all" if threshold == 0 else ">= 5"
-            rows.append({"setting": metric + " / " + label,
+            rows.append({"setting": setting_label(metric, threshold),
                          "from": int(best["from"]), "to": int(best["to"]),
                          "change": best["change"]})
     return pd.DataFrame(rows)
@@ -278,17 +295,23 @@ def change_against_noise(changes: pd.DataFrame,
 
 
 def pair_permutation(detail: pd.DataFrame, before: int, after: int,
-                     metric: str = "L1",
+                     metric: str = "L1", threshold: int = 0,
                      permutations: int = PERMUTATIONS) -> dict:
     """
     Returns a permutation test of whether the nationality mix of fiscal
     year 'after' differs from 'before' more than shuffling months between
     the two years would produce. The months of both years are pooled and
     randomly re-split into two groups of the same sizes; the statistic is
-    the distance between the two groups' pooled share vectors. Returns the
-    observed statistic, the p-value and the number of months used.
+    the distance (metric 'L1' or 'JS') between the two groups' pooled
+    share vectors. Only nationalities with at least threshold arrivals in
+    one of the two years are counted. Returns the observed statistic, the
+    p-value and the number of months used.
     """
     table = detail[detail["fiscal_year"].isin([before, after])]
+    largest = table.groupby(["nationality", "fiscal_year"])[
+        "count"].sum().groupby(level="nationality").max()
+    table = table[table["nationality"].isin(
+        largest[largest >= threshold].index)]
     table = table.assign(key=table["fiscal_year"] * 100 + table["month"])
     counts = table.pivot_table(index="nationality", columns="key",
                                values="count", aggfunc="sum", fill_value=0)
@@ -309,6 +332,51 @@ def pair_permutation(detail: pd.DataFrame, before: int, after: int,
     return {"from": before, "to": after, "statistic": observed,
             "p_value": (exceed + 1) / (permutations + 1),
             "months": len(keys)}
+
+
+def year_pair_tests(detail: pd.DataFrame) -> pd.DataFrame:
+    """
+    Returns pair_permutation for every pair of consecutive years in a
+    monthly table (from state_monthly_detail) under each of the four RQ1
+    settings, with the columns setting, from, to, statistic, p_value and
+    months.
+    """
+    years = sorted(detail["fiscal_year"].unique())
+    rows = []
+    for metric in METRICS:
+        for threshold in THRESHOLDS:
+            for before, after in zip(years, years[1:]):
+                result = pair_permutation(detail, before, after, metric,
+                                          threshold)
+                result["setting"] = setting_label(metric, threshold)
+                rows.append(result)
+    table = pd.DataFrame(rows)
+    return table[["setting", "from", "to", "statistic", "p_value",
+                  "months"]]
+
+
+def turning_point(tests: pd.DataFrame) -> pd.DataFrame:
+    """
+    Returns RQ1's decision table from year_pair_tests, for the year pairs
+    that touch no year in DESCRIBED_ONLY. For each pair: largest_in, the
+    number of settings in which its change is the largest of these pairs;
+    significant_in, the number in which its p-value is below ALPHA; and
+    named, True if both reach MIN_SETTINGS (that pair is the turning
+    point; if no pair is named, the significant pairs are candidates).
+    """
+    eligible = tests[~tests["from"].isin(DESCRIBED_ONLY) &
+                     ~tests["to"].isin(DESCRIBED_ONLY)]
+    winners = eligible.loc[eligible.groupby("setting")["statistic"].idxmax()]
+    largest = winners.groupby(["from", "to"]).size()
+    significant = eligible[eligible["p_value"] < ALPHA].groupby(
+        ["from", "to"]).size()
+    table = eligible[["from", "to"]].drop_duplicates().set_index(
+        ["from", "to"])
+    table["largest_in"] = largest.reindex(table.index, fill_value=0)
+    table["significant_in"] = significant.reindex(table.index, fill_value=0)
+    table["named"] = (table["largest_in"] >= MIN_SETTINGS) & \
+        (table["significant_in"] >= MIN_SETTINGS)
+    return table.reset_index()
 
 
 def national_monthly(region: pd.DataFrame) -> pd.DataFrame:
@@ -442,7 +510,50 @@ def break_permutation(series: pd.DataFrame, block: int = 1,
             exceed += 1
     return {"break": series["date"].iloc[index].strftime("%Y-%m"),
             "statistic": observed,
-            "p_value": (exceed + 1) / (permutations + 1), "block": block}
+            "p_value": (exceed + 1) / (permutations + 1), "block": block,
+            "pieces": len(pieces)}
+
+
+def break_segments(series: pd.DataFrame, breaks: int = BREAKS) -> list:
+    """
+    Returns, for each break binary segmentation finds in a monthly series
+    (in date order), the stretch of months that break separates: a
+    (start, end) pair of row positions running from the previous break (or
+    the first month) up to, but not including, the next break (or the end
+    of the series).
+    """
+    signal = series["arrivals"].to_numpy(dtype=float)
+    model = ruptures.Binseg(model="l2", min_size=2, jump=1).fit(signal)
+    edges = [0] + model.predict(n_bkps=breaks)
+    return [(edges[i], edges[i + 2]) for i in range(len(edges) - 2)]
+
+
+def segment_tests(series: pd.DataFrame,
+                  blocks: tuple = BLOCK_SIZES) -> pd.DataFrame:
+    """
+    Returns a test of each break binary segmentation finds, run on its own
+    stretch of months (from break_segments) so that a later break is not
+    hidden by an earlier, larger one. Each stretch gets break_permutation
+    for every block size in blocks. The columns are found (the break
+    binary segmentation reports), break (the best single split inside the
+    stretch, normally the same month), start and end (first and last month
+    of the stretch), months, block, pieces (blocks shuffled), statistic
+    and p_value.
+    """
+    found = break_dates(series)
+    rows = []
+    for date, (start, end) in zip(found, break_segments(series)):
+        stretch = series.iloc[start:end].reset_index(drop=True)
+        for block in blocks:
+            result = break_permutation(stretch, block)
+            result["found"] = date.strftime("%Y-%m")
+            result["start"] = stretch["date"].iloc[0].strftime("%Y-%m")
+            result["end"] = stretch["date"].iloc[-1].strftime("%Y-%m")
+            result["months"] = len(stretch)
+            rows.append(result)
+    table = pd.DataFrame(rows)
+    return table[["found", "break", "start", "end", "months", "block",
+                  "pieces", "statistic", "p_value"]]
 
 
 def event_gaps(dates: list) -> pd.DataFrame:
@@ -525,6 +636,41 @@ def visibility(annual: pd.DataFrame, crosswalk: pd.DataFrame,
         totals.index, fill_value=0) / totals
     shares["arrivals"] = totals
     return shares.reset_index()
+
+
+def pooled_visibility(yearly: pd.DataFrame) -> dict:
+    """
+    Returns the pessimistic and optimistic visible shares of all arrivals
+    pooled over the years of a visibility table (from visibility), as a
+    dict with the keys pessimistic_visible, optimistic_visible and
+    arrivals.
+    """
+    weights = yearly["arrivals"]
+    result = {}
+    for bound in ("pessimistic_visible", "optimistic_visible"):
+        result[bound] = float((yearly[bound] * weights).sum() /
+                              weights.sum())
+    result["arrivals"] = int(weights.sum())
+    return result
+
+
+def main_language_tiers(annual: pd.DataFrame,
+                        crosswalk: pd.DataFrame) -> pd.DataFrame:
+    """
+    Returns every nationality in the crosswalk with its main language, the
+    tier of that language in the state (B16001) and county (C16001)
+    tables, and its arrivals summed over the years of annual (0 if none),
+    largest first.
+    """
+    tiers = crosswalk_tiers(crosswalk)
+    main = tiers[tiers["role"] == "main"][["nationality", "language",
+                                           "b16001_tier", "c16001_tier"]]
+    totals = annual.groupby("nationality")["count"].sum().rename(
+        "arrivals").reset_index()
+    table = main.merge(totals, on="nationality", how="left")
+    table["arrivals"] = table["arrivals"].fillna(0).astype(int)
+    return table.sort_values("arrivals", ascending=False).reset_index(
+        drop=True)
 
 
 def acs_estimates(table: pd.DataFrame, categories: list) -> pd.DataFrame:
@@ -706,10 +852,11 @@ def main():
     save(change_settings(annual), "rq1_settings")
     save(pd.concat([within_year_noise(detail, metric).assign(metric=metric)
                     for metric in METRICS]), "rq1_noise")
-    tests = [pair_permutation(detail, year, year + 1)
-             for year in MONTHLY_YEARS[:-1]]
-    save(pd.DataFrame(tests), "rq1_permutation")
-    print(change_against_noise(changes, noise).round(3).to_string())
+    tests = year_pair_tests(detail)
+    save(tests, "rq1_permutation")
+    save(turning_point(tests), "rq1_turning_point")
+    print(tests.round(3).to_string())
+    print(turning_point(tests).to_string())
 
     nation = national_monthly(region)
     wa_months = state_monthly(arrivals)
@@ -718,10 +865,12 @@ def main():
     save(largest_drops(nation), "rq2_national_drops")
     save(largest_drops(wa_months), "rq2_wa_drops")
     checks = []
+    segments = []
     for name, series in (("national", nation), ("Washington", wa_months)):
         values = series["arrivals"].to_numpy(dtype=float)
         dates = break_dates(series)
-        for block in (1, BLOCK_MONTHS):
+        segments.append(segment_tests(series).assign(series=name))
+        for block in BLOCK_SIZES:
             result = break_permutation(series, block)
             result["series"] = name
             result["breaks"] = ", ".join(d.strftime("%Y-%m") for d in dates)
@@ -732,11 +881,22 @@ def main():
         save(event_gaps(dates).assign(series=name),
              "rq2_event_gaps_" + name.lower())
     save(pd.DataFrame(checks), "rq2_breaks")
+    save(pd.concat(segments), "rq2_segment_tests")
     print(pd.DataFrame(checks).to_string())
+    print(pd.concat(segments).round(3).to_string())
 
     save(crosswalk_tiers(crosswalk), "crosswalk_tiers")
-    save(visibility(annual, crosswalk, "b16001"), "rq3_visibility_state")
-    save(visibility(annual, crosswalk, "c16001"), "rq3_visibility_county")
+    pooled = []
+    for level, name in (("b16001", "state"), ("c16001", "county")):
+        yearly = visibility(annual, crosswalk, level)
+        save(yearly, "rq3_visibility_" + name)
+        pooled.append({"table": level.upper(), "years": "FY2015-26",
+                       **pooled_visibility(yearly)})
+        before = yearly[yearly["fiscal_year"] < LAST_YEAR]
+        pooled.append({"table": level.upper(), "years": "FY2015-25",
+                       **pooled_visibility(before)})
+    save(pd.DataFrame(pooled), "rq3_pooled")
+    save(main_language_tiers(annual, crosswalk), "rq3_main_languages")
     categories = ["Arabic", "Persian (incl. Farsi, Dari)",
                   "Ukrainian or other Slavic languages", "Russian",
                   "Amharic, Somali, or other Afro-Asiatic languages",
