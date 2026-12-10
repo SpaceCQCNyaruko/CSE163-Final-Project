@@ -82,11 +82,23 @@ def mark_events(axes: plt.Axes, label: bool) -> None:
                           fontsize=7, color=INK, ha="center", va="bottom")
 
 
+def mark_segments(axes: plt.Axes, series: pd.DataFrame) -> None:
+    """
+    Draws the mean of each segment that binary segmentation finds in a
+    monthly series as a dark step line, so each step is a detected break.
+    """
+    means = series["arrivals"] - analysis.segment_residuals(series)
+    axes.step(series["date"], means, where="post", color=INK,
+              linewidth=1.1, label="segment mean (detected breaks)")
+
+
 def monthly_series() -> None:
     """
     Two aligned panels: national monthly arrivals FY2015-FY2026 from the
     region report, and Washington's monthly arrivals, which exist only
-    from FY2021; the FY2015-FY2020 span is shaded as annual-only.
+    from FY2021; the FY2015-FY2020 span is shaded as annual-only. Each
+    panel shows the segment means from binary segmentation (RQ2's breaks)
+    and the policy events.
     """
     nation = read("national_monthly")
     state = read("wa_monthly")
@@ -94,12 +106,16 @@ def monthly_series() -> None:
         table["date"] = pd.to_datetime(table["date"])
     figure, (top, bottom) = plt.subplots(2, 1, figsize=(WIDTH, 4.4),
                                          sharex=True)
-    top.plot(nation["date"], nation["arrivals"], color=SERIES[0])
+    top.plot(nation["date"], nation["arrivals"], color=SERIES[0],
+             label="arrivals")
+    mark_segments(top, nation)
+    top.legend(loc="upper center", fontsize=7)
     top.set_title("National refugee arrivals per month, FY2015-FY2026",
                   pad=14)
     top.set_ylabel("Arrivals")
     mark_events(top, True)
     bottom.plot(state["date"], state["arrivals"], color=SERIES[1])
+    mark_segments(bottom, state)
     start = analysis.calendar_date(analysis.FIRST_YEAR, 1)
     end = analysis.calendar_date(analysis.MONTHLY_YEARS[0], 1)
     bottom.axvspan(start, end, color=SHADE, zorder=0)
